@@ -1370,7 +1370,7 @@
         OCR.worker = w;
         return w.setParameters({
           preserve_interword_spaces: '1',
-          tessedit_pageseg_mode: '6'
+          tessedit_pageseg_mode: '4'
         }).then(function(){ return w; }, function(){ return w; });
       });
     }).catch(function(e){
@@ -1382,35 +1382,210 @@
     return OCR.workerPromise;
   }
 
-  /* OCR용 이미지: 너무 크면 줄이고, 작으면 키우고, 감열지 대비를 높인다 */
-  function ocrCanvas(item){
+  /* ================== OCR 이미지 전처리 ==================
+     실제 영수증 사진(나무 책상·그림자·구겨진 감열지)에서 글자만 남긴다.
+       ① 긴 변 2000px로 확대/축소  ② 색이 있는 배경(책상·테이블보)은 흰색으로 제거
+       ③ 조명 평탄화(배경보다 어두운 정도만 남김)  ④ 오츠(Otsu) 이진화
+     → Tesseract에는 흑백 이진 이미지가 들어간다. 사진은 여전히 기기 안에서만 처리된다. */
+  var OCR_LONG_SIDE = 2400;
+
+  function mkCanvas(w, h){
+    var c = document.createElement('canvas');
+    c.width = Math.max(1, w | 0); c.height = Math.max(1, h | 0);
+    return c;
+  }
+
+  function otsuThreshold(hist, total){
+    var sum = 0, i;
+    for (i = 0; i < 256; i++) sum += i * hist[i];
+    var wB = 0, sumB = 0, best = -1, thr = 128;
+    for (i = 0; i < 256; i++){
+      wB += hist[i];
+      if (!wB) continue;
+      var wF = total - wB;
+      if (!wF) break;
+      sumB += i * hist[i];
+      var mB = sumB / wB, mF = (sum - sumB) / wF;
+      var v = wB * wF * (mB - mF) * (mB - mF);
+      if (v > best){ best = v; thr = i; }
+    }
+    return thr;
+  }
+
+  function ocrPrepare(item){
     return ensureImg(item).then(function(im){
       var w = im.naturalWidth, h = im.naturalHeight;
       if (!w || !h) throw new Error('이미지 없음');
       var longest = Math.max(w, h);
-      var scale = longest > 1800 ? 1800 / longest : (longest < 900 ? Math.min(2, 900 / longest) : 1);
-      var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
-      var cv = document.createElement('canvas');
-      cv.width = cw; cv.height = ch;
-      var ctx = cv.getContext('2d');
+      var scale = OCR_LONG_SIDE / longest;
+      scale = scale > 4 ? 4 : (scale < 0.5 ? 0.5 : scale);
+      var cw = Math.max(2, Math.round(w * scale)), ch = Math.max(2, Math.round(h * scale));
+      var cv = mkCanvas(cw, ch), ctx = cv.getContext('2d');
       ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
-      ctx.drawImage(im, 0, 0, cw, ch);
-      try{
-        var d = ctx.getImageData(0, 0, cw, ch), p = d.data;
-        for (var i = 0; i < p.length; i += 4){
-          var g = 0.299 * p[i] + 0.587 * p[i+1] + 0.114 * p[i+2];
-          g = (g - 128) * 1.34 + 128 + 6;
-          g = g < 0 ? 0 : (g > 255 ? 255 : g);
-          p[i] = p[i+1] = p[i+2] = g;
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(im, 0, 0, w, h, 0, 0, cw, ch);
+
+      var d;
+      try{ d = ctx.getImageData(0, 0, cw, ch); }
+      catch(e){ return cv; }              /* 캔버스가 오염되면 원본 그대로 넘긴다 */
+      var p = d.data, n = cw * ch, i, j;
+
+      /* ① 그레이스케일 + 색이 있는 배경 제거 */
+      var gray = new Uint8ClampedArray(n), colored = 0;
+      for (i = 0, j = 0; i < p.length; i += 4, j++){
+        var r = p[i], g2 = p[i+1], b = p[i+2];
+        var mx = r > g2 ? (r > b ? r : b) : (g2 > b ? g2 : b);
+        var mn = r < g2 ? (r < b ? r : b) : (g2 < b ? g2 : b);
+        var chroma = mx - mn;
+        if (chroma >= 30 && mx >= 60 && chroma * 100 >= mx * 22){   /* 색기 있는 픽셀 = 배경 */
+          gray[j] = 255; colored++;
+        } else {
+          gray[j] = r * 0.299 + g2 * 0.587 + b * 0.114;
         }
-        ctx.putImageData(d, 0, 0);
+      }
+      if (colored > n * 0.75){             /* 사진 대부분이 색이면(색 배경) 지우지 않는다 */
+        for (i = 0, j = 0; i < p.length; i += 4, j++)
+          gray[j] = p[i] * 0.299 + p[i+1] * 0.587 + p[i+2] * 0.114;
+      }
+
+      /* ② 배경(조명) 밝기: 1/10로 줄였다 키우면 큰 반경 블러와 같다 */
+      var grayCv = mkCanvas(cw, ch), gctx = grayCv.getContext('2d');
+      var gimg = gctx.createImageData(cw, ch);
+      for (i = 0, j = 0; i < gimg.data.length; i += 4, j++){
+        var gv = gray[j];
+        gimg.data[i] = gimg.data[i+1] = gimg.data[i+2] = gv; gimg.data[i+3] = 255;
+      }
+      gctx.putImageData(gimg, 0, 0);
+      var small = mkCanvas(Math.max(2, Math.round(cw / 10)), Math.max(2, Math.round(ch / 10)));
+      var sctx = small.getContext('2d');
+      sctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in sctx) sctx.imageSmoothingQuality = 'high';
+      sctx.drawImage(grayCv, 0, 0, small.width, small.height);
+      var bigCv = mkCanvas(cw, ch), bctx = bigCv.getContext('2d');
+      bctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in bctx) bctx.imageSmoothingQuality = 'high';
+      bctx.drawImage(small, 0, 0, cw, ch);
+      var bgd = bctx.getImageData(0, 0, cw, ch).data;
+
+      /* ③ 조명 평탄화 + ④ 오츠 이진화 */
+      var hist = new Uint32Array(256), flat = new Uint8ClampedArray(n);
+      for (i = 0, j = 0; i < bgd.length; i += 4, j++){
+        var bg = bgd[i] || 1;
+        var v = gray[j] * 225 / bg;
+        v = v > 255 ? 255 : (v < 0 ? 0 : v);
+        flat[j] = v;
+        hist[v | 0]++;
+      }
+      var thr = otsuThreshold(hist, n);
+      if (thr < 40) thr = 40;
+      if (thr > 215) thr = 215;
+      for (i = 0, j = 0; i < p.length; i += 4, j++){
+        var val = flat[j] > thr ? 255 : 0;
+        p[i] = p[i+1] = p[i+2] = val; p[i+3] = 255;
+      }
+      ctx.putImageData(d, 0, 0);
+      if (window.__ocrDebugFlat) try{
+        var flatCv = mkCanvas(cw, ch), fctx = flatCv.getContext('2d');
+        var fimg = fctx.createImageData(cw, ch);
+        for (i = 0, j = 0; i < fimg.data.length; i += 4, j++){
+          var fv = flat[j];
+          fimg.data[i] = fimg.data[i+1] = fimg.data[i+2] = fv; fimg.data[i+3] = 255;
+        }
+        fctx.putImageData(fimg, 0, 0);
+        cv.__flat = flatCv;      /* 디버그용: 이진화 전 평탄화 이미지 */
       }catch(e){}
-      return cv.toDataURL('image/png');
+      return cv;
     });
   }
 
+  /* 상호명이 큰 글씨로 찍힌 첫 줄(제목 줄)을 찾는다 — 그 줄만 따로 다시 읽으면 상호명이 훨씬 잘 읽힌다.
+     테두리·구분선처럼 폭이 거의 전체인 줄과 너무 얇은 줄은 건너뛰고,
+     줄 안에서는 가장 잉크가 많은 덩어리(상호명)만 잘라 낸다. */
+  function findTitleBand(cv){
+    var w = cv.width, h = cv.height, x, y;
+    var d;
+    try{ d = cv.getContext('2d').getImageData(0, 0, w, h).data; }catch(e){ return null; }
+    var rowDark = new Int32Array(h);
+    for (y = 0; y < h; y++){
+      var cnt = 0, base = y * w * 4;
+      for (x = 0; x < w; x++){ if (d[base + x * 4] < 128) cnt++; }
+      rowDark[y] = cnt;
+    }
+    var minDark = Math.max(3, Math.round(w * 0.012));
+    var bands = [], inBand = false, st = 0;
+    for (y = 0; y < h; y++){
+      var on = rowDark[y] >= minDark;
+      if (on && !inBand){ inBand = true; st = y; }
+      else if (!on && inBand){ inBand = false; bands.push([st, y - 1]); }
+    }
+    if (inBand) bands.push([st, h - 1]);
+    var gap = Math.max(2, Math.round(h * 0.008)), merged = [];
+    for (var k = 0; k < bands.length; k++){
+      var last = merged[merged.length - 1];
+      if (last && bands[k][0] - last[1] <= gap) last[1] = bands[k][1];
+      else merged.push(bands[k].slice());
+    }
+    for (var m = 0; m < merged.length && m < 8; m++){
+      var b = merged[m], bh = b[1] - b[0] + 1;
+      if (bh < h * 0.010 || bh > h * 0.080) continue;
+      if (b[0] < h * 0.02 || b[1] > h * 0.97) continue;      /* 사진 위·아래 테두리 */
+      /* 줄 안에서 열별 잉크량 → 가장 두꺼운 덩어리만 상호명으로 본다 */
+      var colInk = new Int32Array(w), yy, xx;
+      for (yy = b[0]; yy <= b[1]; yy++){
+        var bbase = yy * w * 4;
+        for (xx = 0; xx < w; xx++){ if (d[bbase + xx * 4] < 128) colInk[xx]++; }
+      }
+      var runs = [], inRun = false, rs = 0;
+      for (xx = 0; xx < w; xx++){
+        var on2 = colInk[xx] > 0;
+        if (on2 && !inRun){ inRun = true; rs = xx; }
+        else if (!on2 && inRun){ inRun = false; runs.push([rs, xx - 1]); }
+      }
+      if (inRun) runs.push([rs, w - 1]);
+      var mergeGap = Math.max(3, Math.round(w * 0.02)), clusters = [];
+      for (var r2 = 0; r2 < runs.length; r2++){
+        var last2 = clusters[clusters.length - 1];
+        if (last2 && runs[r2][0] - last2[1] <= mergeGap) last2[1] = runs[r2][1];
+        else clusters.push(runs[r2].slice());
+      }
+      var bestC = null, bestInk = 0;
+      for (var c3 = 0; c3 < clusters.length; c3++){
+        var cw = clusters[c3][1] - clusters[c3][0] + 1;
+        if (cw < w * 0.08 || cw > w * 0.9) continue;          /* 점·얼룩·가로 구분선 */
+        var ink = 0;
+        for (xx = clusters[c3][0]; xx <= clusters[c3][1]; xx++) ink += colInk[xx];
+        if (ink > bestInk){ bestInk = ink; bestC = clusters[c3]; }
+      }
+      if (!bestC) continue;
+      return {x0: bestC[0], y0: b[0], x1: bestC[1], y1: b[1]};
+    }
+    return null;
+  }
+
+  /* 제목 줄만 잘라 2배로 키운 캔버스 (한 줄 모드로 다시 읽기용) */
+  function titleCanvas(cv, box){
+    var padX = Math.max(6, Math.round((box.x1 - box.x0) * 0.16));
+    var padY = Math.max(6, Math.round((box.y1 - box.y0) * 0.9));
+    var x0 = Math.max(0, box.x0 - padX), y0 = Math.max(0, box.y0 - padY);
+    var x1 = Math.min(cv.width, box.x1 + padX), y1 = Math.min(cv.height, box.y1 + padY);
+    var w = Math.max(1, x1 - x0), h = Math.max(1, y1 - y0);
+    var sc = 3;
+    var out = mkCanvas(w * sc, h * sc), octx = out.getContext('2d');
+    octx.fillStyle = '#fff'; octx.fillRect(0, 0, out.width, out.height);
+    octx.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in octx) octx.imageSmoothingQuality = 'high';
+    octx.drawImage(cv, x0, y0, w, h, 0, 0, out.width, out.height);
+    return out;
+  }
+
   /* ---------- OCR 텍스트 파싱 ---------- */
-  var OCR_AMT_KEYS = ['합계금액','총결제금액','결제금액','승인금액','카드결제금액','카드결제','신용승인','총구매액','청구금액','받을금액','합계액','합계','총액','판매금액','결제액'];
+  /* 영수증에서 합계가 찍히는 자리. 여러 번 반복되는 금액에 가중치를 주는 다수결 방식으로 고른다. */
+  var OCR_AMT_KEYS = [
+    ['신용카드', 5], ['카드결제금액', 5], ['결제금액', 5], ['청구금액', 5], ['합계금액', 5],
+    ['총결제금액', 5], ['승인금액', 5], ['카드결제', 4], ['받은금액', 4], ['받을금액', 4],
+    ['총구매액', 4], ['판매금액', 4], ['결제액', 4], ['합계액', 4], ['총액', 4], ['합계', 3], ['소계', 2]
+  ];
   var OCR_SKIP = ['영수증','고객용','매출전표','세금계산서','계산서','사업자','등록번호','대표','주소','전화','tel','fax','휴대','승인','카드','일시','시간','pos','번호','가맹점','매장','상호','품명','수량','단가','금액','합계','부가세','과세','면세','결제','거래','일자','사원','감사','안녕'];
 
   function cleanOcrLine(s){
@@ -1418,15 +1593,32 @@
   }
   function normKey(s){ return String(s || '').replace(/\s+/g, '').replace(/[()\[\]]/g, ''); }
 
+  /* OCR이 숫자를 헷갈려 읽은 글자(O→0, l/I/|→1)를 되돌린다. 숫자가 섞인 토큰만 건드린다. */
+  function fixOcrDigits(s){
+    return String(s || '').replace(/[0-9OoIl|]{2,}/g, function(m){
+      if (!/\d/.test(m)) return m;
+      return m.replace(/[Oo]/g, '0').replace(/[Il|]/g, '1');
+    });
+  }
+  /* '59;000'처럼 쉼표를 잘못 읽은 것을 '59,000'으로 되돌린다 */
+  function fixAmountComma(s){
+    return String(s || '').replace(/(\d)\s*;\s*(\d{3})(?!\d)/g, '$1,$2');
+  }
+
   /* 전화번호·사업자번호·날짜·카드/승인/바코드 숫자를 지워 금액 후보만 남긴다 */
   function maskNonAmounts(s){
     return String(s || '')
       .replace(/\b\d{2,4}\s*[-–]\s*\d{2,4}\s*[-–]\s*\d{2,4}\b/g, ' ')
       .replace(/\b\d{4}\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}\b/g, ' ')
+      .replace(/\b\d{1,2}\s*:\s*\d{2}(\s*:\s*\d{2})?\b/g, ' ')
       .replace(/\b01[016789][-\s]?\d{3,4}[-\s]?\d{4}\b/g, ' ')
       .replace(/\b\d{8,}\b/g, ' ');
   }
   function numsIn(s){
+    /* '59, 000' / '59.000'처럼 쉼표·마침표 자리가 띄거나 잘못 찍힌 것을 되돌린다 */
+    s = String(s || '')
+      .replace(/(\d)\s*,\s*(\d{3})(?!\d)/g, '$1,$2')
+      .replace(/(^|[^\d])(\d{1,3})\s*\.\s*(\d{3})(?!\d)/g, '$1$2,$3');
     var out = [], re = /\d{1,3}(?:,\d{3})+|\d+/g, m;
     while ((m = re.exec(s))){
       var raw = m[0];
@@ -1438,24 +1630,49 @@
     return out;
   }
 
+  /* 합계 금액: 한 줄만 보고 고르면 오인식에 그대로 속는다. 영수증에서는 총액이
+     소계·청구금액·받은금액·신용카드·결제금액에 되풀이해 찍히므로
+       ① 영수증에서 여러 번 반복되는 값(가장 강한 신호)
+       ② 신용카드·청구금액·받은금액·합계… 키워드 줄의 값
+       ③ 영수증 아래쪽에 있는 값
+     세 가지를 점수로 합산해 고른다(다수결·컨센서스). */
   function parseAmount(lines){
-    for (var k = 0; k < OCR_AMT_KEYS.length; k++){
-      var key = normKey(OCR_AMT_KEYS[k]);
-      var best = 0;
-      for (var i = 0; i < lines.length; i++){
-        if (normKey(lines[i]).indexOf(key) < 0) continue;
-        var cand = numsIn(maskNonAmounts(lines[i]));
-        for (var j = 0; j < cand.length; j++){ if (cand[j] > best) best = cand[j]; }
+    var count = {}, keyScore = {}, bottomHit = {}, i, k, j;
+    for (i = 0; i < lines.length; i++){
+      var line = fixOcrDigits(fixAmountComma(lines[i]));
+      var flat = normKey(line);
+      var w = 0;
+      for (k = 0; k < OCR_AMT_KEYS.length; k++){
+        if (flat.indexOf(OCR_AMT_KEYS[k][0]) >= 0){ w = OCR_AMT_KEYS[k][1]; break; }
       }
-      if (best) return best;
+      var bottom = i >= lines.length * 0.5;
+      var cand = numsIn(maskNonAmounts(line)), seen = {};
+      for (j = 0; j < cand.length; j++){
+        var v = cand[j];
+        if (!w && v >= 2020 && v <= 2035) continue;      /* 연도 */
+        if (seen[v]) continue;                           /* 한 줄에서 같은 값은 한 번만 */
+        seen[v] = 1;
+        count[v] = (count[v] || 0) + 1;
+        if (bottom) bottomHit[v] = true;
+        if (w) keyScore[v] = (keyScore[v] || 0) + w;
+      }
     }
+    var best = -1, bestV = 0, bestCount = 0;
+    for (var vs in count){
+      var val = +vs;
+      var sc = count[vs] * 2 + (bottomHit[vs] ? 2 : 0) + (keyScore[vs] || 0) * 1.5;
+      if (sc > best + 1e-9 || (Math.abs(sc - best) <= 1e-9 && val > bestV)){
+        best = sc; bestV = val; bestCount = count[vs];
+      }
+    }
+    if (bestV && (bestCount >= 2 || keyScore[bestV])) return bestV;
     return 0;
   }
   function parseAmountFallback(lines){
     var start = Math.max(0, Math.floor(lines.length * 0.45));
     var best = 0;
     for (var i = start; i < lines.length; i++){
-      var cand = numsIn(maskNonAmounts(lines[i]));
+      var cand = numsIn(maskNonAmounts(fixOcrDigits(fixAmountComma(lines[i]))));
       for (var j = 0; j < cand.length; j++){
         var n = cand[j];
         if (n >= 2000 && n <= 2035) continue;   /* 연도 */
@@ -1467,13 +1684,17 @@
 
   function pad2(n){ return (n < 10 ? '0' : '') + n; }
   function validMD(mo, d){ return mo >= 1 && mo <= 12 && d >= 1 && d <= 31; }
-  function findDate(text){
-    var s = String(text || ''), m, mo, d, y;
-    var reFull = /(20\d{2})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?/g;
+
+  function dateIn(s){
+    var m, mo, d, y;
+    var nowY = new Date().getFullYear();
+    /* 4자리 연도 날짜 (2020~2030) — 오인식보다 우선 */
+    var reFull = /(20[2-3]\d)\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?/g;
     while ((m = reFull.exec(s))){
       y = +m[1]; mo = +m[2]; d = +m[3];
       if (!validMD(mo, d)) continue;
-      if (y === new Date().getFullYear()) return pad2(mo) + '/' + pad2(d);
+      /* 영수증에 미래 연도는 없다 — 1~3년 뒤로 읽혔으면 올해로 본다 */
+      if (y >= nowY && y <= nowY + 3) return pad2(mo) + '/' + pad2(d);
       return String(y).slice(2) + '/' + pad2(mo) + '/' + pad2(d);
     }
     var reShort = /\b(\d{2})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\b/g;
@@ -1497,39 +1718,66 @@
     return '';
   }
 
-  function parseMerchant(lines){
+  /* 일자·거래일시·승인일시 줄을 먼저 보고, 없으면 영수증 전체에서 찾는다 */
+  function findDate(text){
+    var s = fixOcrDigits(text);
+    var kw = /(?:일자|거래일시|승인일시|매출일자|날짜|일시|date)\s*[:：]?([^\n]{0,48})/gi, m;
+    while ((m = kw.exec(s))){
+      var d = dateIn(m[1]);
+      if (d) return d;
+    }
+    return dateIn(s);
+  }
+
+  /* 상호명 다듬기: 앞뒤 잡음 제거, 띄엄띄엄 읽힌 한글 붙이기 */
+  function cleanMerchant(raw){
+    var line = cleanOcrLine(raw);
+    if (!line) return '';
+    line = line.replace(/^[^가-힣A-Za-z]+/, '').replace(/[^가-힣A-Za-z0-9)\]]+$/, '').trim();
+    var lm = line.match(/^(?:가맹점명?|상호명?|업체명|사업장명|매장명?|점명)\s*[:：]?\s*(.+)$/);
+    if (lm) line = lm[1].trim();
+    var spacedJamo = /(?:^|\s)[가-힣](?=\s|$)/.test(line);
+    line = line.replace(/([가-힣])\s+(?=[가-힣])/g, '$1');
+    line = line.replace(/\s{2,}/g, ' ').trim();
+    if (!line) return '';
+    /* 'ㅁ 브 시'처럼 한 글자씩 띄엄띄엄 읽힌 로고 조각은 상호명이 아니다 */
+    if (spacedJamo && (line.match(/[가-힣]/g) || []).length < 3) return '';
+    var flat = normKey(line).toLowerCase();
+    for (var k = 0; k < OCR_SKIP.length; k++){
+      if (flat.indexOf(OCR_SKIP[k]) >= 0) return '';
+    }
+    var digits = (line.match(/\d/g) || []).length;
+    var hangul = (line.match(/[가-힣]/g) || []).length;
+    var letters = (line.match(/[가-힣a-zA-Z]/g) || []).length;
+    if (digits > 3 || letters < 2) return '';
+    if (/^[\d\s:.\-\/]+$/.test(line)) return '';
+    /* 상단 로고를 'ㅁ 브 시'처럼 띄엄띄엄 읽은 줄 */
+    if (!/[가-힣a-zA-Z]{2,}/.test(line)) return '';
+    if (hangul === 0 && letters < 3) return '';
+    line = line.replace(/\s*\d+$/, '').trim();      /* 끝에 붙은 인식 잡음 숫자 */
+    if (!line) return '';
+    if (line.length > 30) line = line.slice(0, 30).trim();
+    return line;
+  }
+
+  function parseMerchant(lines, titleText){
+    var fromTitle = cleanMerchant(titleText);
+    if (fromTitle) return fromTitle;
     var top = lines.slice(0, Math.max(6, Math.ceil(lines.length * 0.45)));
     for (var i = 0; i < top.length; i++){
-      var line = cleanOcrLine(top[i]);
-      if (!line) continue;
-      line = line.replace(/^[\[\](){}<>·•\-–—*#※]+\s*/, '').replace(/\s*[\]\)>]+$/, '');
-      var lm = line.match(/^(?:가맹점명?|상호명?|업체명|사업장명|매장명?|점명)\s*[:：]?\s*(.+)$/);
-      if (lm) line = lm[1].trim();
-      if (!line) continue;
-      var flat = normKey(line).toLowerCase();
-      var skip = false;
-      for (var k = 0; k < OCR_SKIP.length; k++){
-        if (flat.indexOf(OCR_SKIP[k]) >= 0){ skip = true; break; }
-      }
-      var digits = (line.match(/\d/g) || []).length;
-      var letters = (line.match(/[가-힣a-zA-Z]/g) || []).length;
-      if (skip || digits > 4 || letters < 2) continue;
-      /* OCR이 상단 로고를 'ㅁ 브 시'처럼 띄엄띄엄 읽은 줄은 상호명이 아니다 */
-      if (!/[가-힣a-zA-Z]{2,}/.test(line)) continue;
-      if (/^[\d\s:.\-\/]+$/.test(line)) continue;
-      if (line.length > 30) line = line.slice(0, 30).trim();
-      return line;
+      var name = cleanMerchant(top[i]);
+      if (name) return name;
     }
     return '';
   }
 
-  function parseReceiptText(text){
+  function parseReceiptText(text, titleText){
     var raw = String(text || '').replace(/\r/g, '\n');
     var lines = raw.split('\n').map(cleanOcrLine).filter(function(l){ return l.length > 0; });
     return {
       amount: parseAmount(lines) || parseAmountFallback(lines),
       date: findDate(raw),
-      memo: parseMerchant(lines)
+      memo: parseMerchant(lines, titleText)
     };
   }
 
@@ -1671,13 +1919,29 @@
       .then(function(worker){
         var cur = findItem(runId);
         if (!cur) throw new Error('removed');
-        return ocrCanvas(cur).then(function(dataUrl){ return worker.recognize(dataUrl); });
+        return ocrPrepare(cur).then(function(cv){
+          return worker.recognize(cv).then(function(res){
+            /* 상호명은 큰 글씨로 찍힌 첫 줄을 한 줄 모드(PSM 13)로 한 번 더 읽어 보정한다 */
+            var box = null;
+            try{ box = findTitleBand(cv); }catch(e){ box = null; }
+            if (!box) return {main: res, title: ''};
+            return worker.setParameters({ tessedit_pageseg_mode: '13' })
+              .catch(function(){})
+              .then(function(){ return worker.recognize(titleCanvas(cv, box)); })
+              .then(function(r2){
+                var t = (r2 && r2.data && r2.data.text) || '';
+                return {main: res, title: t};
+              })
+              .catch(function(){ return {main: res, title: ''}; });
+          });
+        });
       })
-      .then(function(res){
+      .then(function(out){
         var cur = findItem(runId);
         if (!cur) return;
+        var res = out && out.main;
         var text = (res && res.data && res.data.text) || '';
-        var parsed = parseReceiptText(text);
+        var parsed = parseReceiptText(text, out && out.title);
         cur.ocrFilled = applyOcr(cur, parsed);
         cur.ocrText = text;
         cur.ocrParsed = parsed;
@@ -1702,6 +1966,9 @@
       .then(function(){
         OCR.progress = null;
         OCR.busy = false;
+        /* 제목 줄 인식으로 바꾼 PSM을 다음 사진을 위해 되돌린다 */
+        try{ if (OCR.worker && OCR.worker.setParameters)
+          OCR.worker.setParameters({ preserve_interword_spaces: '1', tessedit_pageseg_mode: '4' }); }catch(e){}
         updateOcrNote();
         if (!OCR.queue.length && (OCR.done || OCR.fail)){
           var msg = [];
@@ -2163,6 +2430,9 @@
     addSample: function(){ $('sample').click(); },
     exportPng: function(){ $('btnPng').click(); },
     parseReceiptText: parseReceiptText,
+    debugPrepare: ocrPrepare,
+    debugTitleBand: findTitleBand,
+    debugTitleCanvas: titleCanvas,
     queueAllOcr: function(){ queueAllOcr(true); },
     ocr: OCR
   };
