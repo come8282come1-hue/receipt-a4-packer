@@ -1601,6 +1601,65 @@
     return out;
   }
 
+  /* 날짜 재인식용: 사진 위쪽 62%만 3200px로 다시 그린 '회색조+대비 신장' 캔버스.
+     전처리 이진화에서 날짜 숫자가 끊어졌을 때, Tesseract가 스스로 이진화하도록 회색조로 넘긴다.
+     영수증에서 날짜는 위쪽에 찍히므로 위쪽만 키워 읽으면 작은 숫자가 살아난다. */
+  function prepDateTop(item){
+    return ensureImg(item).then(function(im){
+      var w = im.naturalWidth, h = im.naturalHeight;
+      if (!w || !h) throw new Error('이미지 없음');
+      var scale = Math.min(4, Math.max(0.5, 3200 / Math.max(w, h)));
+      var cw = Math.max(2, Math.round(w * scale));
+      var srcH = Math.max(2, Math.round(h * 0.62));
+      var topH = Math.max(2, Math.round(srcH * scale));
+      var cv = mkCanvas(cw, topH), ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, topH);
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(im, 0, 0, w, srcH, 0, 0, cw, topH);
+
+      var d;
+      try{ d = ctx.getImageData(0, 0, cw, topH); }catch(e){ return cv; }
+      var p = d.data, n = cw * topH, i, j;
+      var hist = new Uint32Array(256), gray = new Uint8ClampedArray(n);
+      for (i = 0, j = 0; i < p.length; i += 4, j++){
+        var v = p[i] * 0.299 + p[i+1] * 0.587 + p[i+2] * 0.114;
+        gray[j] = v; hist[v | 0]++;
+      }
+      /* 2%~98% 구간을 0~255로 늘려 흐린 감열지 글씨의 대비를 살린다 */
+      var acc = 0, lo = 0, hi = 255;
+      for (i = 0; i < 256; i++){ acc += hist[i]; if (acc >= n * 0.02){ lo = i; break; } }
+      acc = 0;
+      for (i = 255; i >= 0; i--){ acc += hist[i]; if (acc >= n * 0.02){ hi = i; break; } }
+      if (hi - lo < 32) hi = Math.min(255, lo + 32);
+      var k = 255 / (hi - lo);
+      for (i = 0, j = 0; i < p.length; i += 4, j++){
+        var vv = (gray[j] - lo) * k;
+        vv = vv < 0 ? 0 : (vv > 255 ? 255 : vv);
+        p[i] = p[i+1] = p[i+2] = vv | 0; p[i+3] = 255;
+      }
+      ctx.putImageData(d, 0, 0);
+      return cv;
+    });
+  }
+
+  /* 본문에서 날짜를 못 건졌을 때만 돌리는 날짜 전용 재인식.
+     상단 크롭 + 회색조를 PSM 6(균일 블록) → PSM 11(뻐진 글자) 순서로 읽는다. */
+  function rescueDate(worker, item){
+    function pass(mode, cv2){
+      return worker.setParameters({ preserve_interword_spaces: '1', tessedit_pageseg_mode: String(mode) })
+        .catch(function(){})
+        .then(function(){ return worker.recognize(cv2); })
+        .then(function(r){ return findDate((r && r.data && r.data.text) || ''); });
+    }
+    return prepDateTop(item).then(function(cv2){
+      return pass(6, cv2).then(function(d){
+        if (d) return d;
+        return pass(11, cv2);
+      });
+    }).then(function(d){ return d || ''; }, function(){ return ''; });
+  }
+
   /* ---------- OCR 텍스트 파싱 ---------- */
   /* 영수증에서 합계가 찍히는 자리. 여러 번 반복되는 금액에 가중치를 주는 다수결 방식으로 고른다. */
   var OCR_AMT_KEYS = [
@@ -1707,48 +1766,141 @@
   function pad2(n){ return (n < 10 ? '0' : '') + n; }
   function validMD(mo, d){ return mo >= 1 && mo <= 12 && d >= 1 && d <= 31; }
 
-  function dateIn(s){
-    var m, mo, d, y;
+  /* 날짜 후보 문자열 전용 숫자 보정.
+     OCR은 날짜에서도 O→0, I/l/|→1, S→5, B→8, Z→2로 헷갈려 읽는다.
+     상호명·품명을 망가뜨리지 않도록 날짜 줄(날짜 후보)에만 적용한다.
+     전각 숫자·구분자(／·ㆍ:~)도 반각으로 되돌린다. */
+  function fixDateDigits(s){
+    return String(s || '')
+      .replace(/[\uFF10-\uFF19]/g, function(c){ return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+      .replace(/[OoОо]/g, '0')
+      .replace(/[Il|!]/g, '1')
+      .replace(/[Ss]/g, '5')
+      .replace(/[Bb]/g, '8')
+      .replace(/[Zz]/g, '2')
+      .replace(/[／⁄]/g, '/')
+      .replace(/[·ㆍ∙⋅・~〜ㅡ—–]/g, '-')
+      .replace(/[：]/g, ':');
+  }
+
+  function ymdResult(y, mo, d){
     var nowY = new Date().getFullYear();
-    /* 4자리 연도 날짜 (2020~2030) — 오인식보다 우선 */
-    var reFull = /(20[2-3]\d)\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?/g;
-    while ((m = reFull.exec(s))){
-      y = +m[1]; mo = +m[2]; d = +m[3];
-      if (!validMD(mo, d)) continue;
-      /* 영수증에 미래 연도는 없다 — 1~3년 뒤로 읽혔으면 올해로 본다 */
-      if (y >= nowY && y <= nowY + 3) return pad2(mo) + '/' + pad2(d);
-      return String(y).slice(2) + '/' + pad2(mo) + '/' + pad2(d);
+    if (!validMD(mo, d)) return '';
+    /* 영수증 날짜가 미래일 수는 없다 — 2028처럼 잘못 읽혔으면 올해로 본다 */
+    if (y >= nowY) return pad2(mo) + '/' + pad2(d);
+    if (y >= 2000 && y <= 2099) return String(y).slice(2) + '/' + pad2(mo) + '/' + pad2(d);
+    return '';
+  }
+
+  /* 한 줄(또는 짧은 구간)에서 날짜를 뽑는다.
+     구분자 앞뒤 공백, 한쪽 구분자 누락(2026-1205·202612-05), 8자리 붙여쓰기(20261205),
+     공백만 있는 구분(2026 12 05)까지 받아들인다. */
+  function dateIn(s, allowMD){
+    s = String(s || '').replace(/[\uFF10-\uFF19]/g, function(c){ return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); });
+    var m, r;
+
+    /* ① 연·월·일 모두 구분자가 있는 경우. 날짜 뒤에 시각이 붙어 읽혀도(2026-12-0514:32)
+        일을 두 자리로 먼저 집어 본다. */
+    var reA1 = /(?:^|[^\d])(20\d{2})\s*[-.\/년]\s*(\d{1,2})(?!\d)\s*[-.\/월]\s*(\d{2})/g;
+    while ((m = reA1.exec(s))){
+      r = ymdResult(+m[1], +m[2], +m[3]);
+      if (r) return r;
     }
-    var reShort = /\b(\d{2})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\b/g;
+    /* ② 구분자가 있고 일이 한 자리: 2026-12-5 · 2026 . 12 . 05 · 2026년12월5일 */
+    var reA2 = /(?:^|[^\d])(20\d{2})\s*[-.\/년]\s*(\d{1,2})(?!\d)\s*[-.\/월]\s*(\d{1,2})(?!\d)/g;
+    while ((m = reA2.exec(s))){
+      r = ymdResult(+m[1], +m[2], +m[3]);
+      if (r) return r;
+    }
+    /* ③ 월·일 사이 구분자가 빠짐: 2026-1205 */
+    var reA3 = /(?:^|[^\d])(20\d{2})\s*[-.\/년]\s*(\d{2})(\d{2})(?!\d)/g;
+    while ((m = reA3.exec(s))){
+      r = ymdResult(+m[1], +m[2], +m[3]);
+      if (r) return r;
+    }
+    /* ④ 연·월 사이 구분자가 없음: 202612-05 · 202612.05 */
+    var reB2 = /(?:^|[^\d])(20\d{2})(\d{2})\s*[-.\/월]\s*(\d{1,2})(?!\d)/g;
+    while ((m = reB2.exec(s))){
+      r = ymdResult(+m[1], +m[2], +m[3]);
+      if (r) return r;
+    }
+    /* ⑤ 구분자 없이 8자리: 20261205 */
+    var reB1 = /(?:^|[^\d])(20\d{2})\s*(\d{2})\s*(\d{2})(?!\d)/g;
+    while ((m = reB1.exec(s))){
+      r = ymdResult(+m[1], +m[2], +m[3]);
+      if (r) return r;
+    }
+    /* ⑥ 공백으로 구분: 2026 12 05 (월·일 사이에 구분자가 섞인 2026 12-05 포함) */
+    var reB3 = /(?:^|[^\d])(20\d{2})\s+(\d{1,2})(?!\d)\s*[-.\/월]?\s*(\d{1,2})(?!\d)/g;
+    while ((m = reB3.exec(s))){
+      r = ymdResult(+m[1], +m[2], +m[3]);
+      if (r) return r;
+    }
+    /* ⑦ 두 자리 연도: 26-12-05 · 26.12.05 */
+    var reShort = /(?:^|[^\d])(\d{2})\s*[-.\/]\s*(\d{1,2})\s*[-.\/]\s*(\d{1,2})(?!\d)/g;
     while ((m = reShort.exec(s))){
-      y = +m[1]; mo = +m[2]; d = +m[3];
-      if (y < 20 || y > 40 || !validMD(mo, d)) continue;
-      return m[1] + '/' + pad2(mo) + '/' + pad2(d);
+      var y = +m[1];
+      if (y < 20 || y > 40 || !validMD(+m[2], +m[3])) continue;
+      /* 올해를 두 자리로 읽힌 경우는 12/05처럼 월/일만 적는다 */
+      if (y === new Date().getFullYear() % 100) return pad2(+m[2]) + '/' + pad2(+m[3]);
+      return m[1] + '/' + pad2(+m[2]) + '/' + pad2(+m[3]);
     }
     var reKr = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/g;
     while ((m = reKr.exec(s))){
-      mo = +m[1]; d = +m[2];
-      if (!validMD(mo, d)) continue;
-      return pad2(mo) + '/' + pad2(d);
+      if (!validMD(+m[1], +m[2])) continue;
+      return pad2(+m[1]) + '/' + pad2(+m[2]);
     }
-    var reMD = /(?:^|[^\d])(\d{1,2})\s*\/\s*(\d{1,2})(?!\d)/g;
+    /* ⑧ 월/일만: 12/05 */
+    var reMD = /(?:^|[^\dA-Za-z])(\d{1,2})\s*\/\s*(\d{1,2})(?!\d)/g;
     while ((m = reMD.exec(s))){
-      mo = +m[1]; d = +m[2];
-      if (!validMD(mo, d)) continue;
-      return pad2(mo) + '/' + pad2(d);
+      if (!validMD(+m[1], +m[2])) continue;
+      return pad2(+m[1]) + '/' + pad2(+m[2]);
+    }
+    /* ⑨ 연도가 아예 안 읽힌 날짜 줄 전용: 12-05 · 12.05 */
+    if (allowMD){
+      var reMD2 = /(?:^|[^\dA-Za-z])(\d{1,2})\s*[-.]\s*(\d{1,2})(?![\d])/g;
+      while ((m = reMD2.exec(s))){
+        if (!validMD(+m[1], +m[2])) continue;
+        return pad2(+m[1]) + '/' + pad2(+m[2]);
+      }
     }
     return '';
   }
 
-  /* 일자·거래일시·승인일시 줄을 먼저 보고, 없으면 영수증 전체에서 찾는다 */
+  /* 일자·거래일시·승인일시 같은 날짜 줄 (줄임말이 지워졌거나 붙어 읽혀도) */
+  var DATE_KW = ['일자','거래일시','승인일시','매출일자','매출일시','결제일시','거래일자','판매일시','사용일자','날짜','일시','date'];
+  function hasDateKw(line){
+    var flat = normKey(String(line || '')).toLowerCase();
+    for (var i = 0; i < DATE_KW.length; i++){
+      if (flat.indexOf(DATE_KW[i]) >= 0) return true;
+    }
+    return false;
+  }
+
+  /* 날짜 찾기 — ① 날짜 줄(+바로 다음 줄) ② 4자리 연도가 보이는 줄 ③ 전체 본문.
+     각 단계에서 숫자 오인식(O→0·I→1·S→5·B→8)을 보정한 사본도 함께 본다. */
   function findDate(text){
-    var s = fixOcrDigits(text);
-    var kw = /(?:일자|거래일시|승인일시|매출일자|날짜|일시|date)\s*[:：]?([^\n]{0,48})/gi, m;
-    while ((m = kw.exec(s))){
-      var d = dateIn(m[1]);
+    var raw = String(text || '').replace(/\r/g, '\n');
+    var lines = raw.split('\n'), i, d, win, loose;
+
+    for (i = 0; i < lines.length; i++){
+      if (!hasDateKw(lines[i])) continue;
+      win = lines[i];
+      if (i + 1 < lines.length) win += ' ' + lines[i + 1];
+      loose = fixDateDigits(win);
+      /* 오인식 보정본을 먼저, 원문을 나중에 */
+      d = dateIn(loose, true) || dateIn(win, true);
       if (d) return d;
     }
-    return dateIn(s);
+    for (i = 0; i < lines.length; i++){
+      loose = fixDateDigits(lines[i]);
+      if (!/20\d{2}/.test(loose)) continue;
+      d = dateIn(loose, false);
+      if (d) return d;
+    }
+    d = dateIn(fixOcrDigits(raw), false);
+    if (d) return d;
+    return dateIn(fixDateDigits(raw), false);
   }
 
   /* 상호명 다듬기: 앞뒤 잡음 제거, 띄엄띄엄 읽힌 한글 붙이기 */
@@ -1946,15 +2098,23 @@
             /* 상호명은 큰 글씨로 찍힌 첫 줄을 한 줄 모드(PSM 13)로 한 번 더 읽어 보정한다 */
             var box = null;
             try{ box = findTitleBand(cv); }catch(e){ box = null; }
-            if (!box) return {main: res, title: ''};
-            return worker.setParameters({ tessedit_pageseg_mode: '13' })
+            var titleP;
+            if (!box) titleP = Promise.resolve('');
+            else titleP = worker.setParameters({ tessedit_pageseg_mode: '13' })
               .catch(function(){})
               .then(function(){ return worker.recognize(titleCanvas(cv, box)); })
-              .then(function(r2){
-                var t = (r2 && r2.data && r2.data.text) || '';
-                return {main: res, title: t};
-              })
-              .catch(function(){ return {main: res, title: ''}; });
+              .then(function(r2){ return (r2 && r2.data && r2.data.text) || ''; })
+              .catch(function(){ return ''; });
+            return titleP.then(function(title){
+              var text = (res && res.data && res.data.text) || '';
+              var parsed = parseReceiptText(text, title);
+              if (parsed.date) return {main: res, title: title, parsed: parsed};
+              /* 날짜만 비었으면 사진 위쪽(날짜가 찍히는 곳)만 다시 읽어 날짜를 건진다 */
+              return rescueDate(worker, cur).then(function(d){
+                if (d){ parsed.date = d; parsed.dateRescued = true; }
+                return {main: res, title: title, parsed: parsed};
+              });
+            });
           });
         });
       })
@@ -1963,10 +2123,11 @@
         if (!cur) return;
         var res = out && out.main;
         var text = (res && res.data && res.data.text) || '';
-        var parsed = parseReceiptText(text, out && out.title);
+        var parsed = (out && out.parsed) || parseReceiptText(text, out && out.title);
         cur.ocrFilled = applyOcr(cur, parsed);
         cur.ocrText = text;
         cur.ocrParsed = parsed;
+        cur.ocrDateRescued = !!(parsed && parsed.dateRescued);
         cur.ocrState = (parsed.date || parsed.memo || parsed.amount) ? 'done' : 'fail';
         if (cur.ocrState === 'done') OCR.done++;
         refreshItemFields(cur);
@@ -2455,6 +2616,10 @@
     debugPrepare: ocrPrepare,
     debugTitleBand: findTitleBand,
     debugTitleCanvas: titleCanvas,
+    debugPrepDateTop: prepDateTop,
+    debugRescueDate: rescueDate,
+    debugFindDate: findDate,
+    debugDateIn: dateIn,
     queueAllOcr: function(){ queueAllOcr(true); },
     ocr: OCR
   };
