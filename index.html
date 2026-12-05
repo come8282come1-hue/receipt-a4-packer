@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>영수증 모아찍기 A4 한 장 정리 · 합계 계산기 (무료)</title>
-<meta name="description" content="영수증·거래명세서 사진을 올리면 A4 한 장에 2·4·6·9·12장으로 자동 배치하고 금액 합계·공급가액·부가세를 자동 계산합니다. 설치 없이 브라우저에서 인쇄·PDF·PNG 저장. 사진은 서버로 전송되지 않습니다.">
-<meta name="keywords" content="영수증 모아찍기,영수증 A4 정리,거래명세서 합계,부가세 계산,경비 정리,영수증 PDF,영수증 합계 계산기">
+<meta name="description" content="영수증·거래명세서 사진을 올리면 날짜·사용처·금액을 자동 인식(OCR)해 채우고, A4 한 장에 2·4·6·9·12장으로 자동 배치해 합계·공급가액·부가세를 계산합니다. 설치 없이 브라우저에서 인쇄·PDF·PNG 저장. 사진은 서버로 전송되지 않습니다.">
+<meta name="keywords" content="영수증 모아찍기,영수증 A4 정리,영수증 OCR,영수증 자동 인식,거래명세서 합계,부가세 계산,경비 정리,영수증 PDF,영수증 합계 계산기">
 <meta name="robots" content="index,follow">
 <meta property="og:type" content="website">
 <meta property="og:title" content="영수증 모아찍기 A4 한 장 정리 · 합계 계산기">
@@ -184,6 +184,31 @@
   .thumb .acts button.del{color:var(--danger); border-color:#f2d4d4}
   .thumb .acts button.del:hover{background:#fdf3f3}
   .th-empty{color:var(--muted); font-size:12.5px; text-align:center; padding:14px 6px; border:1px dashed var(--line2); border-radius:10px}
+
+  /* ---------- OCR (영수증 자동 인식) ---------- */
+  .ocrbox{margin-top:12px; padding-top:12px; border-top:1px dashed var(--line)}
+  .ocrbox .sw{margin-top:0}
+  .ocrbox .sw .tt{display:flex; align-items:center; gap:6px}
+  .ocr-run{width:100%; justify-content:center; margin-top:9px; padding:10px 12px; font-size:13px}
+  .ocr-note{font-size:11.5px; color:var(--muted); line-height:1.55; margin-top:7px; word-break:keep-all}
+  .ocr-note.busy{color:var(--brand); font-weight:600}
+  .ocr-chip{
+    font-style:normal; font-size:10.5px; font-weight:700; padding:1px 6px; border-radius:99px;
+    background:#eef2fd; color:var(--brand); white-space:nowrap; flex:none; line-height:1.5;
+  }
+  /* .thumb .mid .nm span 규칙보다 우선하도록 명시 */
+  .thumb .mid .nm .ocr-chip{
+    font-size:10.5px; font-weight:700; padding:1px 6px; border-radius:99px;
+    background:#eef2fd; color:var(--brand); white-space:nowrap; flex:none; overflow:visible;
+    text-overflow:clip; line-height:1.5; letter-spacing:0;
+  }
+  .thumb .mid .nm .ocr-chip.run{background:#fff4e5; color:#a85b00}
+  .thumb .mid .nm .ocr-chip.ok{background:#e7f6ee; color:var(--money)}
+  .thumb .mid .nm .ocr-chip.err{background:#fdecec; color:var(--danger)}
+  .thumb .mid .nm span{flex:0 1 auto; min-width:0}
+  .thumb .acts button[data-act="ocr"]{color:var(--brand); border-color:#d6e0fb}
+  .thumb .acts button[data-act="ocr"]:disabled{opacity:.55; cursor:default}
+  .thumb .acts button[data-act="ocr"]:hover{background:var(--brand-l)}
 
   /* ---------- preview ---------- */
   .preview{min-width:0}
@@ -368,15 +393,19 @@
     .thumb{padding:9px; gap:10px}
     .thumb img{width:48px; height:60px}
     /* iOS 자동 줌(포커스 튕김) 방지: 입력 글자 16px 이상 + 터치 영역 확대 */
-    .thumb .mfields{flex-wrap:wrap; gap:6px}
+    /* 금액 칸을 목록 맨 위의 넓은 터치 영역으로 */
+    .thumb .mfields{display:grid; grid-template-columns:1fr 1fr; gap:6px}
     .thumb .mfields input{
-      font-size:16px; line-height:1.3; min-height:40px; padding:8px 10px; border-radius:8px;
-      -webkit-appearance:none; appearance:none; background:#fff;
+      font-size:16px; line-height:1.3; min-height:42px; padding:8px 10px; border-radius:8px;
+      -webkit-appearance:none; appearance:none; background:#fff; width:100%; min-width:0;
       -webkit-user-select:text; user-select:text; touch-action:manipulation;
     }
-    .thumb .mfields input.m-date{display:block; order:1; flex:1 1 90px; width:auto; min-width:0}
-    .thumb .mfields input.m-amt{order:2; flex:0 0 108px; width:auto; font-size:16px}
-    .thumb .mfields input.m-memo{order:3; flex:1 1 100%; width:auto}
+    .thumb .mfields input.m-amt{
+      order:1; grid-column:1 / -1; width:100%; min-height:48px;
+      font-size:19px; font-weight:800; text-align:right; letter-spacing:-.2px;
+    }
+    .thumb .mfields input.m-date{display:block; order:2}
+    .thumb .mfields input.m-memo{order:3}
     .thumb .acts{gap:5px; margin-top:2px}
     .thumb .acts button{min-height:34px; min-width:34px; padding:6px 9px; font-size:12.5px; touch-action:manipulation}
     .field input[type=text]{font-size:16px; min-height:40px}
@@ -494,9 +523,16 @@
           <button class="btn sm" id="pick" type="button">파일 선택</button>
           <button class="btn sm" id="cam" type="button">카메라로 촬영</button>
         </div>
-        <div class="hint">JPG · PNG · WEBP / 사진은 서버로 전송되지 않습니다</div>
+        <div class="hint">JPG · PNG · WEBP / 사진은 서버로 전송되지 않고, 자동 인식도 기기 안에서 처리됩니다</div>
       </div>
       <button class="sam" id="sample" type="button">샘플 영수증으로 체험해 보기</button>
+      <div class="ocrbox">
+        <label class="sw" for="ocrAuto"><span class="tt">✨ 자동 채우기 (OCR)</span>
+          <input type="checkbox" id="ocrAuto" checked>
+        </label>
+        <button class="btn sm ocr-run" id="ocrRun" type="button">✨ 영수증 자동 인식</button>
+        <div class="ocr-note" id="ocrNote">사진을 올리면 날짜·사용처·금액을 읽어 빈칸만 채웁니다. 사진은 기기 안에서만 처리됩니다.</div>
+      </div>
       <input type="file" id="file" accept="image/*" multiple hidden>
       <input type="file" id="filecam" accept="image/*" capture="environment" hidden>
     </section>
@@ -536,7 +572,7 @@
     </section>
 
     <section class="card">
-      <h2><span class="n">4</span>사진 관리 <span class="right"><button class="btn sm ghost" id="clearAll" type="button">전체 삭제</button></span></h2>
+      <h2><span class="n">4</span>사진 관리 <span class="right"><button class="btn sm ghost" id="ocrAll" type="button">✨ 자동 인식</button> <button class="btn sm ghost" id="clearAll" type="button">전체 삭제</button></span></h2>
       <ul class="thumbs" id="thumbs"></ul>
     </section>
 
@@ -570,7 +606,7 @@
     <div class="step">
       <div class="no">2</div>
       <b>배치와 금액 입력</b>
-      <p>2·4·6·9·12장 중 원하는 배치를 고르고, 사진 아래에 날짜·사용처·금액을 적으면 공급가액과 부가세까지 자동으로 합산됩니다.</p>
+      <p>2·4·6·9·12장 중 원하는 배치를 고르고, 날짜·사용처·금액은 사진에서 자동으로 읽어 채워집니다. 필요한 칸만 고쳐 쓰면 공급가액과 부가세까지 자동으로 합산됩니다.</p>
     </div>
     <div class="step">
       <div class="no">3</div>
@@ -596,8 +632,13 @@
   </details>
 
   <details>
+    <summary>영수증 자동 인식(OCR)은 어떻게 동작하나요?</summary>
+    <p>사진을 올리면 브라우저 안에서 한국어·영어 영수증을 읽어 <b>날짜·사용처·금액</b>을 찾아 빈칸에만 채웁니다. 이미 직접 적은 칸은 덮어쓰지 않습니다. ‘자동 채우기(OCR)’를 끄거나 ‘✨ 영수증 자동 인식’ 버튼으로 원할 때 다시 읽을 수 있고, 인식이 안 되면 그냥 직접 입력하면 됩니다.</p>
+  </details>
+
+  <details>
     <summary>사진이 서버로 올라가나요?</summary>
-    <p>아니요. 이 도구는 <b>모든 처리를 사용자의 브라우저 안에서</b> 합니다. 사진은 어디에도 전송·저장되지 않고, 페이지를 새로 고치면 사라집니다. 회원가입도 없습니다.</p>
+    <p>아니요. 이 도구는 <b>모든 처리를 사용자의 브라우저 안에서</b> 합니다. 사진은 어디에도 전송·저장되지 않고, 페이지를 새로 고치면 사라집니다. 자동 인식(OCR)도 기기 안에서 실행되며, 인식 프로그램·언어 데이터를 내려받기 위해 CDN에 접속할 뿐 사진과 인식 결과는 서버로 보내지 않습니다. 회원가입도 없습니다.</p>
   </details>
 
   <details>
@@ -654,9 +695,10 @@
   <div class="db">
     <p><b>1. 수집하는 개인정보</b><br>이 도구는 회원가입·로그인 없이 동작하며, 이용자의 개인정보를 서버로 수집하지 않습니다.</p>
     <p><b>2. 사진 파일</b><br>이용자가 선택한 영수증 이미지는 브라우저 메모리 안에서만 처리됩니다. 외부 서버로 전송되거나 저장되지 않고, 페이지를 닫거나 새로 고치면 즉시 사라집니다.</p>
-    <p><b>3. 브라우저 저장소</b><br>배치·여백 등 화면 설정값만 이용자의 브라우저(localStorage)에 저장되어 다음 방문 때 복원됩니다. 이 값은 이용자 기기 밖으로 나가지 않습니다.</p>
-    <p><b>4. 광고</b><br>본 페이지에는 Google AdSense 등 제3자 광고가 게재될 수 있으며, 이 경우 광고 사업자가 쿠키를 사용해 광고를 제공할 수 있습니다. 브라우저 설정에서 쿠키를 차단할 수 있습니다.</p>
-    <p><b>5. 문의</b><br>개인정보 관련 문의는 사이트 운영자에게 연락해 주세요.</p>
+    <p><b>3. 영수증 자동 인식(OCR)</b><br>자동 인식은 이용자 기기의 브라우저(WASM) 안에서 실행됩니다. 인식 프로그램과 한국어·영어 언어 데이터를 내려받기 위해 jsDelivr·tessdata CDN에 접속할 뿐이며, <b>영수증 사진과 인식된 내용은 어느 서버로도 전송되지 않습니다.</b> 인터넷이 없거나 차단되면 자동 인식만 건너뛰고 직접 입력할 수 있습니다.</p>
+    <p><b>4. 브라우저 저장소</b><br>배치·여백 등 화면 설정값만 이용자의 브라우저(localStorage)에 저장되어 다음 방문 때 복원됩니다. 이 값은 이용자 기기 밖으로 나가지 않습니다.</p>
+    <p><b>5. 광고</b><br>본 페이지에는 Google AdSense 등 제3자 광고가 게재될 수 있으며, 이 경우 광고 사업자가 쿠키를 사용해 광고를 제공할 수 있습니다. 브라우저 설정에서 쿠키를 차단할 수 있습니다.</p>
+    <p><b>6. 문의</b><br>개인정보 관련 문의는 사이트 운영자에게 연락해 주세요.</p>
   </div>
   <div class="df"><button class="btn" type="button" id="closePrivacy">닫기</button></div>
 </dialog>
@@ -679,7 +721,7 @@
       "mainEntity":[
         {"@type":"Question","name":"영수증 여러 장을 A4 한 장에 인쇄할 수 있나요?","acceptedAnswer":{"@type":"Answer","text":"A4 한 장에 2장, 4장, 6장, 9장, 12장까지 배치할 수 있고, 넘치면 자동으로 다음 장으로 나뉩니다."}},
         {"@type":"Question","name":"공급가액과 부가세는 어떻게 계산되나요?","acceptedAnswer":{"@type":"Answer","text":"부가세 포함 금액이면 공급가액은 합계를 1.1로 나눈 값, 부가세는 합계에서 공급가액을 뺀 값입니다. 부가세 별도이면 입력 금액이 공급가액이 되고 10%를 더합니다."}},
-        {"@type":"Question","name":"사진이 서버로 전송되나요?","acceptedAnswer":{"@type":"Answer","text":"아니요. 모든 처리는 브라우저 안에서 이루어지며 사진은 서버로 전송되지 않습니다."}},
+        {"@type":"Question","name":"사진이 서버로 전송되나요?","acceptedAnswer":{"@type":"Answer","text":"아니요. 모든 처리는 브라우저 안에서 이루어지며 사진은 서버로 전송되지 않습니다. 자동 인식(OCR)도 기기 안에서 실행되고 사진과 인식 결과는 서버로 보내지 않습니다."}},
         {"@type":"Question","name":"PDF로 저장할 수 있나요?","acceptedAnswer":{"@type":"Answer","text":"PDF 저장 버튼을 누른 뒤 인쇄 창에서 대상을 PDF로 저장으로 선택하면 됩니다."}}
       ]
     }
@@ -713,6 +755,7 @@
     gap: 4,
     showSummary: true,
     vatIncluded: true,
+    ocrAuto: true,
     title: ''
   };
   var seq = 0;
@@ -756,7 +799,8 @@
     try{
       localStorage.setItem('receipt-a4-settings', JSON.stringify({
         layout:state.layout, margin:state.margin, gap:state.gap,
-        showSummary:state.showSummary, vatIncluded:state.vatIncluded, title:state.title
+        showSummary:state.showSummary, vatIncluded:state.vatIncluded, title:state.title,
+        ocrAuto:state.ocrAuto
       }));
     }catch(e){}
   }
@@ -771,6 +815,7 @@
       if (typeof s.showSummary === 'boolean') state.showSummary = s.showSummary;
       if (typeof s.vatIncluded === 'boolean') state.vatIncluded = s.vatIncluded;
       if (typeof s.title === 'string') state.title = s.title;
+      if (typeof s.ocrAuto === 'boolean') state.ocrAuto = s.ocrAuto;
     }catch(e){}
   }
 
@@ -813,18 +858,26 @@
     });
   }
 
-  function addItems(list){
-    if (!list.length) return;
+  function addItems(list, opts){
+    if (!list.length) return [];
+    var added = [];
     list.forEach(function(it){
-      state.items.push({
+      var item = {
         id: 'i' + (++seq),
         orig: it.orig, src: it.src, w: it.w, h: it.h,
         name: it.name,
         rot: 0, mode: 'color',
-        date: '', memo: it.memo || '', amount: it.amount || 0
-      });
+        date: '', memo: it.memo || '', amount: it.amount || 0,
+        ocrState: 'idle', ocrPct: 0
+      };
+      state.items.push(item);
+      added.push(item);
     });
     render();
+    if (opts && opts.ocr && state.ocrAuto){
+      added.forEach(function(it){ queueOcr(it, false); });
+    }
+    return added;
   }
 
   /* 90도 단위 회전을 이미지에 구워 넣는다 (표시·캔버스 공통) */
@@ -1025,6 +1078,7 @@
     });
     $('cntLabel').textContent = state.items.length + '장';
     $('pageInfo').textContent = (document.querySelectorAll('.paper').length || 1) + '쪽';
+    updateOcrNote();
   }
 
   function renderThumbs(){
@@ -1040,13 +1094,14 @@
       li.innerHTML =
         '<img src="' + it.src + '" alt="">' +
         '<div class="mid">' +
-          '<div class="nm"><i>' + (i + 1) + '</i><span>' + escapeHtml(it.name || '영수증') + '</span></div>' +
+          '<div class="nm"><i>' + (i + 1) + '</i><span>' + escapeHtml(it.name || '영수증') + '</span>' + ocrChipHtml(it) + '</div>' +
           '<div class="mfields">' +
             '<input type="text" class="m-date" data-id="' + it.id + '" data-field="date" placeholder="날짜 (예: 12/05)" aria-label="날짜" value="' + escapeHtml(it.date || '') + '">' +
             '<input type="text" class="m-memo" data-id="' + it.id + '" data-field="memo" placeholder="사용처·내용" aria-label="사용처 또는 내용" value="' + escapeHtml(it.memo) + '">' +
-            '<input type="text" class="m-amt" data-id="' + it.id + '" data-field="amount" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="금액" aria-label="금액" value="' + (it.amount ? fmt(it.amount) : '') + '">' +
+            '<input type="text" class="m-amt" data-id="' + it.id + '" data-field="amount" inputmode="numeric" pattern="[0-9]*" autocomplete="off" autocorrect="off" autocapitalize="off" enterkeyhint="done" placeholder="금액 (원)" aria-label="금액" value="' + (it.amount ? fmt(it.amount) : '') + '">' +
           '</div>' +
           '<div class="acts">' +
+            '<button type="button" data-act="ocr" class="ocr"' + (it.ocrState === 'running' || it.ocrState === 'queued' ? ' disabled' : '') + '>' + ocrActionLabel(it) + '</button>' +
             '<button type="button" data-act="rot" title="90° 회전">⟳ 회전</button>' +
             '<button type="button" data-act="mode" class="mode' + (it.mode !== 'color' ? ' on' : '') + '">' + MODE_LABEL[it.mode] + '</button>' +
             '<button type="button" data-act="up" title="위로">↑</button>' +
@@ -1117,6 +1172,8 @@
       moveItem(id, -1);
     } else if (act === 'down'){
       moveItem(id, +1);
+    } else if (act === 'ocr'){
+      queueOcr(item, true);
     }
   }
 
@@ -1197,10 +1254,12 @@
     var el = thumbsEl.querySelector('.thumb [data-id="' + id + '"][data-field="' + (field || 'amount') + '"]');
     if (!el) return false;
     try{ el.scrollIntoView({block:'center'}); }catch(err){ el.scrollIntoView(); }
-    setTimeout(function(){
-      try{ el.focus({preventScroll:true}); }catch(err){ el.focus(); }
-      if (field === 'amount' && el.select){ try{ el.select(); }catch(err2){} }
-    }, 30);
+    /* iOS Safari·카톡 인앱은 setTimeout 안의 focus()로는 키보드가 올라오지 않는다.
+       탭 이벤트 핸들러 안에서 동기적으로 즉시 focus() 해야 한다. */
+    try{ el.focus({preventScroll:true}); }catch(err){ try{ el.focus(); }catch(err2){} }
+    if (el.dataset && el.dataset.field === 'amount' && el.value && el.select){
+      try{ el.select(); }catch(err3){}
+    }
     if (!listHintShown){
       listHintShown = true;
       toast('금액·내용·날짜는 위 ‘사진 관리’ 칸에서 바로 입력됩니다.');
@@ -1229,7 +1288,10 @@
     if (f === 'amount'){
       var digits = t.value.replace(/[^0-9]/g, '').slice(0, 12);
       /* 쉼표·붙여넣기 문자 제거 (조합 중에는 건드리지 않음) */
-      if (!t.__composing && t.value !== digits) t.value = digits;
+      if (!t.__composing && t.value !== digits){
+        t.value = digits;
+        try{ t.setSelectionRange(digits.length, digits.length); }catch(e){}
+      }
       item.amount = digits ? parseInt(digits, 10) : 0;
       syncFields(item.id, 'amount', t);
       updateTotals();
@@ -1241,7 +1303,11 @@
 
   function onFieldFocus(t){
     if (!t.dataset || t.dataset.field !== 'amount') return;
-    setTimeout(function(){ try{ t.select(); }catch(e){} }, 0);
+    /* iOS WebKit은 포커스 뒤 setTimeout으로 select()를 부르면 키보드가 튕겨 닫힌다.
+       값이 있을 때만 동기적으로 전체 선택해, 새로 치는 숫자가 기존 금액을 바로 대체하게 한다. */
+    if (t.value){
+      try{ t.select(); }catch(e){}
+    }
   }
 
   function onFieldBlur(t){
@@ -1263,6 +1329,387 @@
     host.addEventListener('focusout', function(e){ onFieldBlur(e.target); });
   });
 
+  /* ==================================================================
+     영수증 자동 인식 (OCR)
+     Tesseract.js v5를 필요할 때 한 번만 CDN에서 불러와 100% 브라우저(WASM)에서
+     한국어+영어 영수증을 읽는다. 사진·인식 결과는 서버로 전송되지 않는다.
+     ================================================================== */
+  var OCR = {
+    lib: null, worker: null, workerPromise: null, progress: null,
+    queue: [], busy: false, dead: false, done: 0, fail: 0
+  };
+
+  function loadTesseract(){
+    if (window.Tesseract) return Promise.resolve(window.Tesseract);
+    if (OCR.lib) return OCR.lib;
+    OCR.lib = new Promise(function(res, rej){
+      var s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+      s.async = true;
+      s.onload = function(){
+        if (window.Tesseract) res(window.Tesseract);
+        else rej(new Error('Tesseract를 불러오지 못했습니다.'));
+      };
+      s.onerror = function(){ rej(new Error('OCR 스크립트 네트워크 오류')); };
+      document.head.appendChild(s);
+    }).catch(function(e){ OCR.lib = null; throw e; });
+    return OCR.lib;
+  }
+
+  function getOcrWorker(){
+    if (OCR.workerPromise) return OCR.workerPromise;
+    if (OCR.dead) return Promise.reject(new Error('OCR 사용 불가'));
+    OCR.workerPromise = loadTesseract().then(function(T){
+      return T.createWorker('kor+eng', 1, {
+        workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/worker.min.js',
+        corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5',
+        langPath: 'https://tessdata.projectnaptha.com/4.0.0',
+        logger: function(m){ if (OCR.progress) OCR.progress(m); },
+        errorHandler: function(e){ if (window.console) console.warn('[OCR]', e && e.message); }
+      }).then(function(w){
+        OCR.worker = w;
+        return w.setParameters({
+          preserve_interword_spaces: '1',
+          tessedit_pageseg_mode: '6'
+        }).then(function(){ return w; }, function(){ return w; });
+      });
+    }).catch(function(e){
+      OCR.workerPromise = null;
+      OCR.worker = null;
+      OCR.dead = true;
+      throw e;
+    });
+    return OCR.workerPromise;
+  }
+
+  /* OCR용 이미지: 너무 크면 줄이고, 작으면 키우고, 감열지 대비를 높인다 */
+  function ocrCanvas(item){
+    return ensureImg(item).then(function(im){
+      var w = im.naturalWidth, h = im.naturalHeight;
+      if (!w || !h) throw new Error('이미지 없음');
+      var longest = Math.max(w, h);
+      var scale = longest > 1800 ? 1800 / longest : (longest < 900 ? Math.min(2, 900 / longest) : 1);
+      var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+      var cv = document.createElement('canvas');
+      cv.width = cw; cv.height = ch;
+      var ctx = cv.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cw, ch);
+      ctx.drawImage(im, 0, 0, cw, ch);
+      try{
+        var d = ctx.getImageData(0, 0, cw, ch), p = d.data;
+        for (var i = 0; i < p.length; i += 4){
+          var g = 0.299 * p[i] + 0.587 * p[i+1] + 0.114 * p[i+2];
+          g = (g - 128) * 1.34 + 128 + 6;
+          g = g < 0 ? 0 : (g > 255 ? 255 : g);
+          p[i] = p[i+1] = p[i+2] = g;
+        }
+        ctx.putImageData(d, 0, 0);
+      }catch(e){}
+      return cv.toDataURL('image/png');
+    });
+  }
+
+  /* ---------- OCR 텍스트 파싱 ---------- */
+  var OCR_AMT_KEYS = ['합계금액','총결제금액','결제금액','승인금액','카드결제금액','카드결제','신용승인','총구매액','청구금액','받을금액','합계액','합계','총액','판매금액','결제액'];
+  var OCR_SKIP = ['영수증','고객용','매출전표','세금계산서','계산서','사업자','등록번호','대표','주소','전화','tel','fax','휴대','승인','카드','일시','시간','pos','번호','가맹점','매장','상호','품명','수량','단가','금액','합계','부가세','과세','면세','결제','거래','일자','사원','감사','안녕'];
+
+  function cleanOcrLine(s){
+    return String(s || '').replace(/[|\[\]{}]/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+  function normKey(s){ return String(s || '').replace(/\s+/g, '').replace(/[()\[\]]/g, ''); }
+
+  /* 전화번호·사업자번호·날짜·카드/승인/바코드 숫자를 지워 금액 후보만 남긴다 */
+  function maskNonAmounts(s){
+    return String(s || '')
+      .replace(/\b\d{2,4}\s*[-–]\s*\d{2,4}\s*[-–]\s*\d{2,4}\b/g, ' ')
+      .replace(/\b\d{4}\s*[-./]\s*\d{1,2}\s*[-./]\s*\d{1,2}\b/g, ' ')
+      .replace(/\b01[016789][-\s]?\d{3,4}[-\s]?\d{4}\b/g, ' ')
+      .replace(/\b\d{8,}\b/g, ' ');
+  }
+  function numsIn(s){
+    var out = [], re = /\d{1,3}(?:,\d{3})+|\d+/g, m;
+    while ((m = re.exec(s))){
+      var raw = m[0];
+      var n = parseInt(raw.replace(/,/g, ''), 10);
+      if (!isFinite(n) || n < 100 || n > 100000000) continue;
+      if (raw.indexOf(',') < 0 && raw.length >= 8) continue;
+      out.push(n);
+    }
+    return out;
+  }
+
+  function parseAmount(lines){
+    for (var k = 0; k < OCR_AMT_KEYS.length; k++){
+      var key = normKey(OCR_AMT_KEYS[k]);
+      var best = 0;
+      for (var i = 0; i < lines.length; i++){
+        if (normKey(lines[i]).indexOf(key) < 0) continue;
+        var cand = numsIn(maskNonAmounts(lines[i]));
+        for (var j = 0; j < cand.length; j++){ if (cand[j] > best) best = cand[j]; }
+      }
+      if (best) return best;
+    }
+    return 0;
+  }
+  function parseAmountFallback(lines){
+    var start = Math.max(0, Math.floor(lines.length * 0.45));
+    var best = 0;
+    for (var i = start; i < lines.length; i++){
+      var cand = numsIn(maskNonAmounts(lines[i]));
+      for (var j = 0; j < cand.length; j++){
+        var n = cand[j];
+        if (n >= 2000 && n <= 2035) continue;   /* 연도 */
+        if (n > best) best = n;
+      }
+    }
+    return best;
+  }
+
+  function pad2(n){ return (n < 10 ? '0' : '') + n; }
+  function validMD(mo, d){ return mo >= 1 && mo <= 12 && d >= 1 && d <= 31; }
+  function findDate(text){
+    var s = String(text || ''), m, mo, d, y;
+    var reFull = /(20\d{2})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*일?/g;
+    while ((m = reFull.exec(s))){
+      y = +m[1]; mo = +m[2]; d = +m[3];
+      if (!validMD(mo, d)) continue;
+      if (y === new Date().getFullYear()) return pad2(mo) + '/' + pad2(d);
+      return String(y).slice(2) + '/' + pad2(mo) + '/' + pad2(d);
+    }
+    var reShort = /\b(\d{2})\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})\b/g;
+    while ((m = reShort.exec(s))){
+      y = +m[1]; mo = +m[2]; d = +m[3];
+      if (y < 20 || y > 40 || !validMD(mo, d)) continue;
+      return m[1] + '/' + pad2(mo) + '/' + pad2(d);
+    }
+    var reKr = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/g;
+    while ((m = reKr.exec(s))){
+      mo = +m[1]; d = +m[2];
+      if (!validMD(mo, d)) continue;
+      return pad2(mo) + '/' + pad2(d);
+    }
+    var reMD = /(?:^|[^\d])(\d{1,2})\s*\/\s*(\d{1,2})(?!\d)/g;
+    while ((m = reMD.exec(s))){
+      mo = +m[1]; d = +m[2];
+      if (!validMD(mo, d)) continue;
+      return pad2(mo) + '/' + pad2(d);
+    }
+    return '';
+  }
+
+  function parseMerchant(lines){
+    var top = lines.slice(0, Math.max(6, Math.ceil(lines.length * 0.45)));
+    for (var i = 0; i < top.length; i++){
+      var line = cleanOcrLine(top[i]);
+      if (!line) continue;
+      line = line.replace(/^[\[\](){}<>·•\-–—*#※]+\s*/, '').replace(/\s*[\]\)>]+$/, '');
+      var lm = line.match(/^(?:가맹점명?|상호명?|업체명|사업장명|매장명?|점명)\s*[:：]?\s*(.+)$/);
+      if (lm) line = lm[1].trim();
+      if (!line) continue;
+      var flat = normKey(line).toLowerCase();
+      var skip = false;
+      for (var k = 0; k < OCR_SKIP.length; k++){
+        if (flat.indexOf(OCR_SKIP[k]) >= 0){ skip = true; break; }
+      }
+      var digits = (line.match(/\d/g) || []).length;
+      var letters = (line.match(/[가-힣a-zA-Z]/g) || []).length;
+      if (skip || digits > 4 || letters < 2) continue;
+      /* OCR이 상단 로고를 'ㅁ 브 시'처럼 띄엄띄엄 읽은 줄은 상호명이 아니다 */
+      if (!/[가-힣a-zA-Z]{2,}/.test(line)) continue;
+      if (/^[\d\s:.\-\/]+$/.test(line)) continue;
+      if (line.length > 30) line = line.slice(0, 30).trim();
+      return line;
+    }
+    return '';
+  }
+
+  function parseReceiptText(text){
+    var raw = String(text || '').replace(/\r/g, '\n');
+    var lines = raw.split('\n').map(cleanOcrLine).filter(function(l){ return l.length > 0; });
+    return {
+      amount: parseAmount(lines) || parseAmountFallback(lines),
+      date: findDate(raw),
+      memo: parseMerchant(lines)
+    };
+  }
+
+  /* 사용자가 직접 입력한 칸은 건드리지 않고 빈칸만 채운다 */
+  function applyOcr(item, p){
+    var filled = 0;
+    if (p.date && !item.date){ item.date = p.date; filled++; }
+    if (p.memo && !item.memo){ item.memo = p.memo; filled++; }
+    if (p.amount && !item.amount){ item.amount = p.amount; filled++; }
+    return filled;
+  }
+
+  /* ---------- OCR 상태 UI ---------- */
+  function ocrStateInfo(it){
+    if (it.ocrState === 'queued') return {cls:'', txt:'인식 대기'};
+    if (it.ocrState === 'running') return {cls:'run', txt:'인식 중…' + (it.ocrPct ? ' ' + it.ocrPct + '%' : '')};
+    if (it.ocrState === 'done') return {cls:'ok', txt:'자동 입력됨'};
+    if (it.ocrState === 'fail') return {cls:'err', txt:'직접 입력 필요'};
+    return null;
+  }
+  function ocrChipHtml(it){
+    var st = ocrStateInfo(it);
+    if (!st) return '';
+    return '<span class="ocr-chip' + (st.cls ? ' ' + st.cls : '') + '">' + st.txt + '</span>';
+  }
+  function ocrActionLabel(it){
+    if (it.ocrState === 'running') return '인식 중…';
+    if (it.ocrState === 'queued') return '대기 중';
+    if (it.ocrState === 'done' || it.ocrState === 'fail') return '✨ 다시 읽기';
+    return '✨ 자동 인식';
+  }
+  function paintOcrChip(it){
+    var li = thumbsEl.querySelector('.thumb[data-id="' + it.id + '"]');
+    if (!li) return;
+    var st = ocrStateInfo(it);
+    var chip = li.querySelector('.ocr-chip');
+    if (!st){
+      if (chip) chip.parentNode.removeChild(chip);
+    } else {
+      if (!chip){
+        chip = document.createElement('span');
+        var nm = li.querySelector('.nm');
+        if (!nm) return;
+        nm.appendChild(chip);
+      }
+      chip.className = 'ocr-chip' + (st.cls ? ' ' + st.cls : '');
+      chip.textContent = st.txt;
+    }
+    var btn = li.querySelector('button[data-act="ocr"]');
+    if (btn){
+      btn.textContent = ocrActionLabel(it);
+      btn.disabled = (it.ocrState === 'running' || it.ocrState === 'queued');
+    }
+  }
+
+  /* OCR이 채운 값을 현재 화면(목록·미리보기)에 바로 반영한다 */
+  function refreshItemFields(item){
+    var t = thumbsEl.querySelector('.thumb[data-id="' + item.id + '"]');
+    if (t){
+      var put = function(sel, val){
+        var el = t.querySelector(sel);
+        if (el && el !== document.activeElement) el.value = val;
+      };
+      put('.m-date', item.date || '');
+      put('.m-memo', item.memo || '');
+      put('.m-amt', item.amount ? fmt(item.amount) : '');
+    }
+    var ps = document.querySelectorAll('.page [data-id="' + item.id + '"][data-field]');
+    for (var i = 0; i < ps.length; i++){
+      var el = ps[i];
+      if (el === document.activeElement) continue;
+      var f = el.dataset.field;
+      el.value = f === 'amount' ? (item.amount ? fmt(item.amount) : '') : (item[f] || '');
+    }
+    paintOcrChip(item);
+    updateTotals();
+  }
+
+  function updateOcrNote(){
+    var note = $('ocrNote');
+    if (!note) return;
+    var pending = OCR.queue.length + (OCR.busy ? 1 : 0);
+    if (pending){
+      note.classList.add('busy');
+      note.textContent = '영수증을 읽는 중… 남은 ' + pending + '장 (기기 안에서 처리)';
+    } else {
+      note.classList.remove('busy');
+      note.textContent = state.ocrAuto
+        ? '사진을 올리면 날짜·사용처·금액을 읽어 빈칸만 채웁니다. 사진은 기기 안에서만 처리됩니다.'
+        : '‘✨ 영수증 자동 인식’을 누르면 빈칸을 채웁니다. 사진은 기기 안에서만 처리됩니다.';
+    }
+    var run = $('ocrRun'), all = $('ocrAll');
+    if (run) run.disabled = !state.items.length;
+    if (all) all.disabled = !state.items.length;
+  }
+
+  function queueOcr(item, force){
+    if (!item) return;
+    if (item.ocrState === 'running' || item.ocrState === 'queued') return;
+    if (force) OCR.dead = false;
+    item.ocrState = 'queued'; item.ocrPct = 0;
+    OCR.queue.push({id: item.id});
+    paintOcrChip(item);
+    updateOcrNote();
+    pumpOcr();
+  }
+
+  function queueAllOcr(force){
+    if (!state.items.length){ toast('먼저 영수증 사진을 추가해 주세요.'); return; }
+    OCR.dead = false;
+    var n = 0;
+    state.items.forEach(function(it){
+      var empty = !it.date || !it.memo || !it.amount;
+      if (force || empty){ queueOcr(it, force); n++; }
+    });
+    if (!n && !OCR.busy) toast('이미 모든 칸이 채워져 있어요. 필요한 칸만 고쳐 주세요.');
+  }
+
+  function pumpOcr(){
+    if (OCR.busy) return;
+    var job = OCR.queue.shift();
+    if (!job){ updateOcrNote(); return; }
+    var item = findItem(job.id);
+    if (!item){ pumpOcr(); return; }
+    OCR.busy = true;
+    item.ocrState = 'running'; item.ocrPct = 0;
+    paintOcrChip(item); updateOcrNote();
+    var lastPaint = 0;
+    OCR.progress = function(m){
+      if (!m || m.status !== 'recognizing text') return;
+      var pct = Math.round((m.progress || 0) * 100);
+      if (pct === item.ocrPct) return;
+      item.ocrPct = pct;
+      var now = Date.now();
+      if (now - lastPaint > 140){ lastPaint = now; paintOcrChip(item); }
+    };
+    var runId = item.id;
+    getOcrWorker()
+      .then(function(worker){
+        var cur = findItem(runId);
+        if (!cur) throw new Error('removed');
+        return ocrCanvas(cur).then(function(dataUrl){ return worker.recognize(dataUrl); });
+      })
+      .then(function(res){
+        var cur = findItem(runId);
+        if (!cur) return;
+        var text = (res && res.data && res.data.text) || '';
+        var parsed = parseReceiptText(text);
+        cur.ocrFilled = applyOcr(cur, parsed);
+        cur.ocrText = text;
+        cur.ocrParsed = parsed;
+        cur.ocrState = (parsed.date || parsed.memo || parsed.amount) ? 'done' : 'fail';
+        if (cur.ocrState === 'done') OCR.done++;
+        refreshItemFields(cur);
+      })
+      .catch(function(e){
+        var cur = findItem(runId);
+        if (cur){
+          cur.ocrState = 'fail';
+          cur.ocrErr = String((e && e.message) || e);
+          if (window.console) console.warn('[OCR] 자동 인식 실패:', cur.ocrErr);
+          paintOcrChip(cur);
+        }
+        OCR.fail++;
+      })
+      .then(function(){
+        OCR.progress = null;
+        OCR.busy = false;
+        updateOcrNote();
+        if (!OCR.queue.length && (OCR.done || OCR.fail)){
+          var msg = [];
+          if (OCR.done) msg.push(OCR.done + '장 자동 입력');
+          if (OCR.fail) msg.push(OCR.fail + '장은 직접 입력 필요');
+          toast(msg.join(' · '));
+          OCR.done = 0; OCR.fail = 0;
+        }
+        pumpOcr();
+      });
+  }
+
   /* ================== 파일 추가 ================== */
   var dropEl = $('drop'), fileEl = $('file'), camEl = $('filecam');
 
@@ -1273,11 +1720,11 @@
     Promise.all(files.map(fileToItem)).then(function(res){
       var ok = res.filter(Boolean);
       var bad = res.length - ok.length;
-      addItems(ok);
+      addItems(ok, {ocr: true});
       if (ok.length && bad){
         toast(ok.length + '장을 추가했습니다. ' + bad + '장은 열 수 없는 형식(HEIC 등)이라 건너뛰었습니다.');
       } else if (ok.length){
-        toast(ok.length + '장을 추가했습니다.');
+        toast(state.ocrAuto ? ok.length + '장을 추가했습니다. 사진에서 내용을 읽는 중…' : ok.length + '장을 추가했습니다.');
       } else {
         toast('사진을 열 수 없습니다. JPG·PNG로 변환해 다시 시도해 주세요.');
       }
@@ -1361,7 +1808,7 @@
       {orig:s2, src:s2, w:700, h:1180, name:'선동주유소.jpg', memo:'주유', amount:68900},
       {orig:s3, src:s3, w:700, h:1180, name:'대한문구.jpg', memo:'사무용품', amount:40700},
       {orig:s4, src:s4, w:700, h:1180, name:'카페.jpg', memo:'회의 다과', amount:42500}
-    ]);
+    ], {ocr:false});
     toast('샘플 영수증 4장을 넣었습니다. 금액을 눌러 고쳐 보세요.');
   });
 
@@ -1431,7 +1878,9 @@
     if (!state.items.length) return;
     if (confirm('추가한 사진을 모두 지울까요? 입력한 금액도 함께 사라집니다.')){
       state.items = [];
+      OCR.queue.length = 0;
       render();
+      updateOcrNote();
       toast('모두 지웠습니다.');
     }
   });
@@ -1682,6 +2131,16 @@
   $('closePrivacy').addEventListener('click', function(){ dlg.close(); });
   dlg.addEventListener('click', function(e){ if (e.target === dlg) dlg.close(); });
 
+  /* ================== 영수증 자동 인식 버튼 ================== */
+  $('ocrAuto').addEventListener('change', function(){
+    state.ocrAuto = this.checked;
+    saveSettings();
+    updateOcrNote();
+    toast(state.ocrAuto ? '사진을 올리면 자동으로 읽어 빈칸을 채웁니다.' : '자동 채우기를 껐습니다. 필요할 때 ‘영수증 자동 인식’을 누르세요.');
+  });
+  $('ocrRun').addEventListener('click', function(){ queueAllOcr(true); });
+  $('ocrAll').addEventListener('click', function(){ queueAllOcr(true); });
+
   /* ================== 초기화 ================== */
   loadSettings();
   syncLayoutUI();
@@ -1690,13 +2149,18 @@
   $('vatIn').checked = state.vatIncluded;
   $('sumOn').checked = state.showSummary;
   $('title').value = state.title;
+  $('ocrAuto').checked = state.ocrAuto;
   render();
+  updateOcrNote();
 
   // 테스트/자동화용 훅 (UI에는 노출되지 않음)
   window.__receiptTool = {
     state: state,
     addSample: function(){ $('sample').click(); },
-    exportPng: function(){ $('btnPng').click(); }
+    exportPng: function(){ $('btnPng').click(); },
+    parseReceiptText: parseReceiptText,
+    queueAllOcr: function(){ queueAllOcr(true); },
+    ocr: OCR
   };
 })();
 </script>
